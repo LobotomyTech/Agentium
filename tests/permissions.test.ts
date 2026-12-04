@@ -2,27 +2,43 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   AGENTIUM_BASELINE_FLAGS,
+  CHROME_FOR_TESTING_ENDPOINTS,
+  DEFAULT_CHROME_CHANNEL,
+  MINIMUM_CHROME_MILESTONE,
   buildChromiumLaunchArgs,
+  resolveChromeLaunchPlan,
   PermissionPolicyEngine,
   matchOriginPattern,
   type CdpClient
 } from "../src/index.js";
 
 describe("daemon baseline & permission policy", () => {
-  it("always includes --deny-permission-prompts and CDP websocket port in launch args", () => {
+  it("targets upstream Chrome / Chrome for Testing with --deny-permission-prompts and CDP args", () => {
     assert.ok(AGENTIUM_BASELINE_FLAGS.includes("--deny-permission-prompts"));
+    assert.equal(DEFAULT_CHROME_CHANNEL, "chrome-for-testing");
+    assert.ok(MINIMUM_CHROME_MILESTONE >= 130);
+    assert.match(CHROME_FOR_TESTING_ENDPOINTS.lastKnownGoodVersions, /chrome-for-testing/);
 
-    const args = buildChromiumLaunchArgs({
-      userDataDir: "/tmp/agentium-daemon",
-      remoteDebuggingPort: 9222,
-      headless: true
-    });
+    const plan = resolveChromeLaunchPlan(
+      {
+        userDataDir: "/tmp/agentium-daemon",
+        remoteDebuggingPort: 9222,
+        headless: true
+      },
+      "darwin"
+    );
 
-    assert.ok(args.includes("--deny-permission-prompts"));
-    assert.ok(args.includes("--remote-debugging-port=9222"));
-    assert.ok(args.includes("--user-data-dir=/tmp/agentium-daemon"));
-    assert.ok(args.includes("--headless=new"));
-    assert.ok(args.includes("--disable-blink-features=AutomationControlled"));
+    assert.equal(plan.channel, "chrome-for-testing");
+    assert.ok(plan.executableCandidates[0]?.includes("Google Chrome for Testing"));
+    assert.ok(plan.args.includes("--deny-permission-prompts"));
+    assert.ok(plan.args.includes("--remote-debugging-port=9222"));
+    assert.ok(plan.args.includes("--user-data-dir=/tmp/agentium-daemon"));
+    assert.ok(plan.args.includes("--headless=new"));
+    assert.ok(plan.args.includes("--disable-blink-features=AutomationControlled"));
+    assert.equal(
+      buildChromiumLaunchArgs({ userDataDir: "/tmp/a" }).includes("--headless=new"),
+      true
+    );
   });
 
   it("matches exact origins and wildcard subdomains accurately", () => {

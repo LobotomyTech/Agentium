@@ -21,6 +21,13 @@
   "engines": {
     "node": ">=20.0.0"
   },
+  "agentium": {
+    "runtimeTarget": "chrome-for-testing",
+    "channel": "Stable",
+    "minimumChromeMilestone": 130,
+    "upstreamManifest": "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",
+    "customChromiumForkRequired": false
+  },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.2"

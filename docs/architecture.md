@@ -32,8 +32,9 @@ Agentium is built around five foundational decisions derived from diagnosing des
 ```
 
 - **No Desktop Shell Lock-in**: Runs cleanly in headless Linux containers, macOS worker nodes, or remote servers.
+- **Latest Upstream Chrome / Chrome for Testing Baseline**: Targets the latest Stable **Google Chrome / Chrome for Testing (CfT)** channel (`last-known-good-versions-with-downloads.json`, milestone `>= 130`) and standard upstream CDP. Agentium deliberately avoids maintaining or compiling legacy/custom-forked Chromium binaries.
 - **Standard CDP Transport**: Uses `Target`, `Browser`, `Page`, `Accessibility`, `Storage`, `DOM`, and `Input` CDP domains directly over WebSocket.
-- **Deterministic Flag Baseline**: Startup arguments enforce non-interactive daemon behavior (`--deny-permission-prompts`, `--no-first-run`, `--no-default-browser-check`, `--disable-background-timer-throttling`).
+- **Deterministic Flag Baseline**: Startup arguments enforce modern upstream Chromium daemon behavior (`--headless=new`, `--deny-permission-prompts`, `--no-first-run`, `--no-default-browser-check`, `--disable-background-timer-throttling`).
 
 ---
 

@@ -18,7 +18,7 @@ Traditional agent browsers (including desktop-coupled wrappers and legacy Playwr
 
 Agentium solves these at the runtime boundary:
 
-- **Standalone Chromium Daemon + Standard CDP/WebSocket**: Launches and supervises Chromium as an independent OS daemon communicating strictly over standard Chrome DevTools Protocol (CDP) WebSockets—no desktop shell lock-in, no private Mojo IPC.
+- **Standalone Chromium Daemon + Standard CDP/WebSocket**: Launches and supervises upstream **latest Stable Chrome / Chrome for Testing** as an independent OS daemon communicating strictly over standard Chrome DevTools Protocol (CDP) WebSockets—no desktop shell lock-in, no private Mojo IPC, and **no legacy or custom-patched Chromium source fork**.
 - **Automated Native Permission Matrix**: Boots Chromium with `--deny-permission-prompts` as a hard safety floor, then enforces origin-scoped policies deterministically via CDP `Browser.grantPermissions` and `Browser.setPermission`.
 - **Accessibility Tree `@ref` Snapshots + CDP Anti-Detection**: Compresses CDP `Accessibility.getFullAXTree` into deterministic, high-signal `@e1` / `@e2` interactive snapshots with minimal token overhead, paired with coherent CDP-level stealth masking.
 - **Base Profile Templates + Isolated Task Contexts**: Separates read-only/versioned auth templates from ephemeral per-task `BrowserContext` instances (`Target.createBrowserContext`), preventing cross-task session leakage and accidental profile corruption.
