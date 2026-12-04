@@ -31,7 +31,7 @@ Agentium is built around five foundational decisions derived from diagnosing des
                                                      +-----------------------------+
 ```
 
-- **No Desktop Shell Lock-in**: Runs cleanly in headless Linux containers, macOS worker nodes (`m4`), or remote servers.
+- **No Desktop Shell Lock-in**: Runs cleanly in headless Linux containers, macOS worker nodes, or remote servers.
 - **Standard CDP Transport**: Uses `Target`, `Browser`, `Page`, `Accessibility`, `Storage`, `DOM`, and `Input` CDP domains directly over WebSocket.
 - **Deterministic Flag Baseline**: Startup arguments enforce non-interactive daemon behavior (`--deny-permission-prompts`, `--no-first-run`, `--no-default-browser-check`, `--disable-background-timer-throttling`).
 
