@@ -6,6 +6,8 @@ export * from "./snapshot/ax-snapshot.js";
 export * from "./stealth/cdp-stealth.js";
 export * from "./context/isolation.js";
 export * from "./context/profile-store.js";
+export * from "./context/cookie-import.js";
+export * from "./extensions/manager.js";
 export * from "./takeover/protocol.js";
 export * from "./runtime/page.js";
 export * from "./runtime/agentium.js";

@@ -1,11 +1,12 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  AgentiumDaemon,
   AgentiumRuntime,
   findInstalledChromeExecutable,
   resolveChromeLaunchPlan
@@ -320,5 +321,150 @@ describe("real Chrome E2E & performance benchmark", { skip: !chromeExecutable },
         2
       )
     );
+  });
+
+  it("cleans stale DevToolsActivePort when restarting daemon on the same userDataDir", async () => {
+    const restartStateDir = path.join(tmpDir, "restart-state");
+    const sharedUserDir = path.join(tmpDir, "restart-profile");
+    await mkdir(sharedUserDir, { recursive: true });
+    // Inject a stale DevToolsActivePort from a simulated crashed session.
+    await writeFile(
+      path.join(sharedUserDir, "DevToolsActivePort"),
+      "59999\n/devtools/browser/stale-id\n",
+      "utf8"
+    );
+
+    const daemon = new AgentiumDaemon({
+      stateDir: restartStateDir,
+      userDataDir: sharedUserDir,
+      headless: true
+    });
+
+    try {
+      const first = await daemon.start();
+      assert.ok(!first.webSocketDebuggerUrl.includes("59999"));
+      await daemon.stop();
+
+      // Re-create stale file before consecutive restart on identical userDataDir.
+      await writeFile(
+        path.join(sharedUserDir, "DevToolsActivePort"),
+        "59998\n/devtools/browser/stale-id-2\n",
+        "utf8"
+      );
+      const second = await daemon.start();
+      assert.ok(!second.webSocketDebuggerUrl.includes("59998"));
+      const cdp = await daemon.getClient();
+      const ver = await cdp.send<{ product: string }>("Browser.getVersion");
+      assert.match(ver.product, /Chrome/);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("loads unpacked extensions via CDP, automates chrome-extension:// UI and content scripts, and injects cookies via Network.setCookies", async () => {
+    const extRoot = path.join(tmpDir, "e2e-ext");
+    await mkdir(extRoot, { recursive: true });
+    await writeFile(
+      path.join(extRoot, "manifest.json"),
+      JSON.stringify(
+        {
+          manifest_version: 3,
+          name: "Agentium E2E Ext",
+          version: "1.0.0",
+          action: { default_popup: "popup.html" },
+          content_scripts: [
+            {
+              matches: [`${baseUrl}/*`],
+              js: ["content.js"]
+            }
+          ]
+        },
+        null,
+        2
+      )
+    );
+    await writeFile(
+      path.join(extRoot, "popup.html"),
+      `<!doctype html><html><body>
+        <input id="ext-input" aria-label="Ext Input" type="text" />
+        <button id="ext-btn" type="button">Apply Ext</button>
+        <div id="ext-out">idle</div>
+        <script src="popup.js"></script>
+      </body></html>`
+    );
+    await writeFile(
+      path.join(extRoot, "popup.js"),
+      `document.getElementById("ext-btn").addEventListener("click", () => {
+        document.getElementById("ext-out").textContent = document.getElementById("ext-input").value;
+      });`
+    );
+    await writeFile(
+      path.join(extRoot, "content.js"),
+      `const btn = document.createElement("button");
+       btn.id = "agentium-ext-injected-btn";
+       btn.textContent = "Injected By Extension";
+       btn.addEventListener("click", () => { btn.textContent = "Clicked Injected"; });
+       document.body.appendChild(btn);`
+    );
+
+    const extRuntime = new AgentiumRuntime({
+      daemon: {
+        stateDir: path.join(tmpDir, "ext-runtime-state"),
+        headless: true
+      },
+      extensions: [extRoot, path.join(tmpDir, "missing-extension-dir")]
+    });
+
+    try {
+      await extRuntime.start();
+      const report = extRuntime.getExtensionReport();
+      assert.equal(report.loaded.length, 1);
+      assert.equal(report.failed.length, 1);
+
+      const extId = report.loaded[0]!.id;
+      const task = await extRuntime.createTask({ taskId: "ext-auto-task" });
+
+      // 1. Open chrome-extension://<id>/popup.html and operate via @ref
+      const popupPage = await task.openExtensionPage(extId, "popup.html");
+      const popupSnap = await popupPage.snapshot();
+      const inputRef = [...popupSnap.refMap.values()].find((n) => n.role === "textbox")?.ref;
+      const btnRef = [...popupSnap.refMap.values()].find((n) => n.role === "button")?.ref;
+      assert.ok(inputRef && btnRef);
+
+      await popupPage.fill(inputRef, "ext-v02-ok");
+      await popupPage.click(btnRef);
+      assert.equal(
+        await popupPage.evaluate(() => document.getElementById("ext-out")?.textContent),
+        "ext-v02-ok"
+      );
+
+      // 2. Host page content script injection + @ref click + Network.setCookies injection
+      const hostPage = await task.newPage(baseUrl);
+      await hostPage.waitForSelector("#agentium-ext-injected-btn", 5000);
+      const hostSnap = await hostPage.snapshot();
+      const injectedRef = [...hostSnap.refMap.values()].find(
+        (n) => n.role === "button" && n.name === "Injected By Extension"
+      )?.ref;
+      assert.ok(injectedRef);
+      await hostPage.click(injectedRef);
+      assert.equal(
+        await hostPage.evaluate(
+          () => document.getElementById("agentium-ext-injected-btn")?.textContent
+        ),
+        "Clicked Injected"
+      );
+
+      const domain = new URL(baseUrl).hostname;
+      await task.injectCookies(hostPage, [
+        { name: "net_injected", value: "yes_v02", domain, path: "/" }
+      ]);
+      const cookieRes = await hostPage.fetch("/cookie-check");
+      assert.match(JSON.parse(cookieRes.body).cookie, /net_injected=yes_v02/);
+
+      await task.finish();
+      await extRuntime.uninstallExtension(extId);
+    } finally {
+      await extRuntime.close();
+    }
   });
 });

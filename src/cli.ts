@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { WebSocketCdpClient } from "./cdp/client.js";
+import { injectCookiesViaCdp } from "./context/cookie-import.js";
+import type { SeedCookie } from "./context/isolation.js";
 import {
   discoverLocalBrowserProfiles,
   importLocalBrowserProfile,
@@ -10,6 +12,7 @@ import {
   type LocalBrowserSource
 } from "./context/profile-store.js";
 import { AgentiumDaemon, getDefaultStateDir } from "./daemon/daemon.js";
+import { ExtensionManager, buildExtensionPageUrl } from "./extensions/manager.js";
 import { AgentiumPage } from "./runtime/page.js";
 import { PermissionPolicyEngine } from "./permissions/policy.js";
 
@@ -27,20 +30,33 @@ function getFlagValue(args: readonly string[], flag: string): string | undefined
   return args[idx + 1];
 }
 
+function getFlagValues(args: readonly string[], flag: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === flag && i + 1 < args.length) {
+      values.push(args[i + 1]!);
+    }
+  }
+  return values;
+}
+
 function hasFlag(args: readonly string[], flag: string): boolean {
   return args.includes(flag);
 }
 
 function printUsage(): void {
-  console.log(`Agentium CLI v0.1 - Agent-native Chromium runtime
+  console.log(`Agentium CLI v0.2 - Agent-native Chromium runtime
 
 Usage:
-  agentium daemon start [--headful] [--profile <id>] [--state-dir <dir>]
+  agentium daemon start [--headful] [--profile <id>] [--extension <dir>]... [--load-profile-extensions] [--state-dir <dir>]
   agentium daemon status [--state-dir <dir>]
   agentium daemon stop [--state-dir <dir>]
   agentium profile discover
   agentium profile list [--state-dir <dir>]
-  agentium profile import --from <chrome|ego|custom> --name <id> [--source-dir <dir>]
+  agentium profile import --from <chrome|ego|custom> --name <id> [--source-dir <dir>] [--decrypt-cookies] [--state-dir <dir>]
+  agentium ext load <dir> [--state-dir <dir>]
+  agentium ext uninstall <id> [--state-dir <dir>]
+  agentium ext open <extensionId> [pagePath] [--state-dir <dir>]
   agentium open <url> [--state-dir <dir>]
   agentium snapshot [--state-dir <dir>]
   agentium click <refOrSelector> [--state-dir <dir>]
@@ -145,7 +161,37 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         : await daemon.start();
       const cdp = await daemon.getClient();
       const version = await cdp.send<{ product: string }>("Browser.getVersion");
-      console.log(JSON.stringify({ status: "running", ...state, product: version.product }, null, 2));
+
+      const extMgr = new ExtensionManager();
+      const extensionDirs = getFlagValues(argv, "--extension");
+      const explicitReport = await extMgr.loadMany(cdp, extensionDirs);
+      const profileReport = hasFlag(argv, "--load-profile-extensions")
+        ? await extMgr.loadFromProfileDir(cdp, path.join(state.userDataDir, "Default"))
+        : { loaded: [], failed: [] };
+
+      let injectedCookieCount = 0;
+      const cookieTemplatePath = path.join(state.userDataDir, "agentium-cookies.json");
+      if (existsSync(cookieTemplatePath)) {
+        const cookies = JSON.parse(await readFile(cookieTemplatePath, "utf8")) as SeedCookie[];
+        injectedCookieCount = await injectCookiesViaCdp(cdp, cookies);
+      }
+
+      console.log(
+        JSON.stringify(
+          {
+            status: "running",
+            ...state,
+            product: version.product,
+            injectedCookieCount,
+            extensions: {
+              loaded: [...explicitReport.loaded, ...profileReport.loaded],
+              failed: [...explicitReport.failed, ...profileReport.failed]
+            }
+          },
+          null,
+          2
+        )
+      );
       await cdp.close();
       return 0;
     }
@@ -174,8 +220,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   if (cmd === "profile") {
     if (sub === "discover") {
-      const candidates = await discoverLocalBrowserProfiles();
-      console.log(JSON.stringify(candidates, null, 2));
+      const result = await discoverLocalBrowserProfiles();
+      console.log(JSON.stringify(result, null, 2));
       return 0;
     }
     if (sub === "list") {
@@ -192,9 +238,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
       if (!sourceDir) {
         const discovered = await discoverLocalBrowserProfiles();
-        const match = discovered.find((d) => d.source === source);
+        const match = discovered.profiles.find((d) => d.source === source);
         if (!match) {
-          throw new Error(`No local ${source} profile found; specify --source-dir explicitly.`);
+          const warn = discovered.warnings.find((w) => w.source === source);
+          throw new Error(
+            warn
+              ? warn.message
+              : `No local ${source} profile found; specify --source-dir explicitly.`
+          );
         }
         sourceDir = match.sourceDir;
       }
@@ -202,7 +253,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         source,
         sourceDir,
         targetProfileId,
-        stateDir
+        stateDir,
+        decryptCookies: hasFlag(argv, "--decrypt-cookies")
       });
       console.log(JSON.stringify(record, null, 2));
       return 0;
@@ -214,6 +266,60 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const cdp = await daemon.getClient();
 
   try {
+    if (cmd === "ext") {
+      const extMgr = new ExtensionManager();
+      if (sub === "load") {
+        const dir = argv[2];
+        if (!dir) {
+          throw new Error("Usage: agentium ext load <dir>");
+        }
+        const loaded = await extMgr.loadUnpacked(cdp, dir);
+        console.log(JSON.stringify(loaded, null, 2));
+        return 0;
+      }
+      if (sub === "uninstall") {
+        const id = argv[2];
+        if (!id) {
+          throw new Error("Usage: agentium ext uninstall <id>");
+        }
+        await extMgr.uninstall(cdp, id);
+        console.log(JSON.stringify({ uninstalled: id }, null, 2));
+        return 0;
+      }
+      if (sub === "open") {
+        const id = argv[2];
+        const pagePath = argv[3] && !argv[3].startsWith("--") ? argv[3] : "popup.html";
+        if (!id) {
+          throw new Error("Usage: agentium ext open <extensionId> [pagePath]");
+        }
+        const url = buildExtensionPageUrl(id, pagePath);
+        const created = await cdp.send<{ targetId: string }>("Target.createTarget", { url });
+        await cdp.send("Target.activateTarget", { targetId: created.targetId });
+        const attached = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+          targetId: created.targetId,
+          flatten: true
+        });
+        await writeFile(
+          path.join(daemon.stateDir, "cli-tab.json"),
+          JSON.stringify({ browserContextId: "default", targetId: created.targetId }, null, 2),
+          "utf8"
+        );
+        const page = new AgentiumPage({
+          cdp,
+          sessionId: attached.sessionId,
+          targetId: created.targetId,
+          browserContextId: "default",
+          label: "ext",
+          stealth: false
+        });
+        await page.init();
+        await page.waitForLoadState();
+        const snap = await page.snapshot();
+        console.log(snap.formatText());
+        return 0;
+      }
+    }
+
     if (cmd === "open") {
       const url = sub;
       if (!url) {

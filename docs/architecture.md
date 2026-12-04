@@ -97,10 +97,23 @@ To eliminate account mix-ups ("串号") and destructive cookie clearing across c
   - Every task gets an explicit `taskId` <-> `browserContextId` lease.
   - Seeded state is copied into the isolated context; mutations during the task never write back to the template unless explicitly committed via a separate promotion step.
   - Disposing a task context clears only that task's `browserContextId`, leaving the base login template and sibling tasks untouched.
+- **macOS Profile Discovery & Safe Cookie Decryption (`profile-store.ts` & `cookie-import.ts`)**:
+  - Discovers local Chrome and EGO Lite (`Citro Labs/ego lite`) profiles with extension manifests and emits actionable macOS Full Disk Access (`EPERM`/`EACCES`) guidance when TCC blocks `Google/Chrome`.
+  - Decrypts source Chromium `Cookies` SQLite databases using the browser's macOS Keychain Safe Storage secret (`security find-generic-password`, `PBKDF2-SHA1` + `AES-128-CBC`, stripping Chrome 130+ `SHA-256(host_key)` prefixes) and injects via CDP `Network.setCookies` / `Storage.setCookies` (never logging secrets or plaintext cookies).
 
 ---
 
-## 6. Targeted Async Takeover Protocol
+## 6. Unpacked Extensions & Automation Boundaries
+
+Branded Google Chrome (137+) ignores `--load-extension` and rejects foreign `Secure Preferences` MAC signatures when copying extensions across browsers. Agentium solves this via standard CDP:
+
+- **Unpacked Loading (`ExtensionManager`)**: Uses CDP `Extensions.loadUnpacked({ path, enableInIncognito: true })` and `Extensions.uninstall`, supporting both explicit `--extension <dir>` lists and best-effort mounting of `<profileDir>/Extensions/<id>/<version>` directories with per-extension failure isolation.
+- **Direct Extension UI Automation (`TaskSession.openExtensionPage`)**: Opens `chrome-extension://<id>/<page>` (such as `popup.html` or `options.html`) via `Target.createTarget` + `Target.activateTarget`, allowing standard `@ref` `snapshot()` / `click()` / `fill()` control. Content scripts injected into host pages are similarly addressable via `@ref`.
+- **Known Boundary**: CDP cannot click native Chrome toolbar icons outside the viewport; automation targets extension pages directly by URL (`chrome-extension://<id>/<page>`) or via host-page content script DOM.
+
+---
+
+## 7. Targeted Async Takeover Protocol
 
 Human intervention is expensive and should never fire on ordinary popups or permission prompts.
 

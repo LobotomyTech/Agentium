@@ -51,10 +51,14 @@ Agentium/
 │   │   └── cdp-stealth.ts     # CDP anti-detection profile (no Runtime.enable on main world)
 │   ├── context/
 │   │   ├── isolation.ts       # Base templates, per-task BrowserContext & isolated downloads
-│   │   └── profile-store.ts   # Persistent profiles & non-destructive Chrome/EGO importer
+│   │   ├── profile-store.ts   # Persistent profiles, EGO/Chrome discovery & EPERM guidance
+│   │   └── cookie-import.ts   # macOS Keychain Cookie decryptor & CDP injection
+│   ├── extensions/
+│   │   └── manager.ts         # Unpacked CDP extension loader (Extensions.loadUnpacked)
 │   └── takeover/
 │       └── protocol.ts        # CAPTCHA / 2FA detection & async suspend/resume state machine
 └── tests/
+    ├── cookie-import.test.ts  # macOS Safe Storage & Chrome 130+ cookie decryption tests
     ├── e2e-chrome.test.ts     # Real local Chrome E2E suite & latency benchmark
     ├── isolation.test.ts
     ├── permissions.test.ts
@@ -71,15 +75,24 @@ npm run typecheck
 npm test
 
 # Start persistent daemon & drive pages via CLI
-node dist/src/cli.js daemon start
+node dist/src/cli.js daemon start --extension /path/to/unpacked-ext
 node dist/src/cli.js open https://example.com
 node dist/src/cli.js snapshot
+node dist/src/cli.js ext open <extensionId> popup.html
 node dist/src/cli.js daemon stop
+
+# Discover local Chrome / EGO Lite profiles and decrypt macOS cookies on import
+node dist/src/cli.js profile discover
+node dist/src/cli.js profile import --from ego --name work-ego --decrypt-cookies
 ```
 
 ## Status
 
-**v0.1 implemented and verified end-to-end against local Google Chrome** (`npm test`: 6 suites / 10 tests passing, including real Chrome E2E coverage for `@ref` snapshots, iframe subtrees, `DOM.setFileInputFiles`, isolated downloads, zero-hang geolocation permissions, dual-task cookie isolation, and `Runtime.enable`-free stealth).
+**v0.2 implemented and verified end-to-end against local Google Chrome** (`npm test`: 7 suites / 15 tests passing), adding:
+- macOS Safe Storage Keychain cookie decryption (`PBKDF2-SHA1` + `AES-128-CBC` + Chrome 130+ host-hash prefix support) and CDP `Network.setCookies` / `Storage.setCookies` injection (never logging secrets or plaintext cookie values).
+- `Citro Labs/ego lite` discovery, extension inventory scanning, and actionable `EPERM`/`EACCES` Full Disk Access guidance.
+- Unpacked extension loading via CDP `Extensions.loadUnpacked` (with `enableInIncognito: true`), `TaskSession.openExtensionPage(id, pagePath)` for `chrome-extension://` `@ref` automation, and content script interaction.
+- Stale `DevToolsActivePort` cleanup across consecutive daemon restarts on the same `userDataDir`.
 
 ### Roadmap: Remote Takeover & Live Viewport Streaming
 - Expose `Page.startScreencast` / WebSocket frame relay on `TakeoverTicket.takeoverEndpoint` so operators can view and interact with suspended `awaiting_human` BrowserContexts from web/mobile UIs (or noVNC when running headful containers).

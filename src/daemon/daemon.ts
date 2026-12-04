@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { WebSocketCdpClient } from "../cdp/client.js";
@@ -173,6 +173,11 @@ export class AgentiumDaemon {
       }
     }
 
+    const activeDir = this.state?.userDataDir ?? this.options.userDataDir;
+    if (activeDir) {
+      await rm(path.join(activeDir, "DevToolsActivePort"), { force: true }).catch(() => undefined);
+    }
+
     this.process = undefined;
     this.state = undefined;
     await rm(this.stateFilePath, { force: true });
@@ -208,6 +213,8 @@ export class AgentiumDaemon {
       this.options.userDataDir ?? path.join(this.stateDir, "profiles", "default");
     await mkdir(this.stateDir, { recursive: true });
     await mkdir(userDataDir, { recursive: true });
+    // Clear any stale DevToolsActivePort before spawning Chrome so port polling never reads an old endpoint.
+    await rm(path.join(userDataDir, "DevToolsActivePort"), { force: true });
 
     const launchOptions: ChromiumLaunchOptions = {
       userDataDir,
@@ -233,6 +240,7 @@ export class AgentiumDaemon {
       );
     }
 
+    const spawnStartedAtMs = Date.now();
     const detached = this.options.detached ?? false;
     const child = spawn(executablePath, plan.args, {
       stdio: ["ignore", "pipe", "pipe"],
@@ -246,7 +254,8 @@ export class AgentiumDaemon {
     const wsUrl = await this.waitForWebSocketUrl(
       child,
       userDataDir,
-      this.options.startupTimeoutMs ?? 15_000
+      this.options.startupTimeoutMs ?? 15_000,
+      spawnStartedAtMs
     );
 
     if (!child.pid) {
@@ -275,7 +284,8 @@ export class AgentiumDaemon {
   private waitForWebSocketUrl(
     child: ChildProcess,
     userDataDir: string,
-    timeoutMs: number
+    timeoutMs: number,
+    spawnStartedAtMs: number
   ): Promise<string> {
     return new Promise((resolve, reject) => {
       let stderrBuf = "";
@@ -323,6 +333,10 @@ export class AgentiumDaemon {
           return;
         }
         try {
+          const info = await stat(activePortPath);
+          if (info.mtimeMs + 50 < spawnStartedAtMs) {
+            return;
+          }
           const content = await readFile(activePortPath, "utf8");
           const [portLine, pathLine] = content.trim().split(/\r?\n/);
           if (portLine && pathLine && /^\d+$/.test(portLine.trim())) {

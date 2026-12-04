@@ -1,12 +1,22 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { WebSocketCdpClient } from "../cdp/client.js";
+import { injectCookiesViaCdp } from "../context/cookie-import.js";
 import {
   ContextIsolationManager,
   ProfileTemplateRegistry,
+  type SeedCookie,
   type TaskContextLease
 } from "../context/isolation.js";
 import { AgentiumDaemon, type AgentiumDaemonOptions } from "../daemon/daemon.js";
+import {
+  ExtensionManager,
+  buildExtensionPageUrl,
+  type ExtensionLoadReport,
+  type LoadedExtension
+} from "../extensions/manager.js";
 import {
   PermissionPolicyEngine,
   type PermissionMatrixConfig
@@ -35,6 +45,10 @@ export interface AgentiumRuntimeOptions {
   registry?: ProfileTemplateRegistry;
   defaultPermissions?: PermissionMatrixConfig;
   remoteTakeoverBaseUrl?: string;
+  /** Unpacked extension directories to load via CDP `Extensions.loadUnpacked` on start. */
+  extensions?: readonly string[];
+  /** Scan `<userDataDir>/Default/Extensions` and mount compatible unpacked extensions on start. */
+  loadProfileExtensions?: boolean;
 }
 
 export class TaskSession {
@@ -125,6 +139,46 @@ export class TaskSession {
   }
 
   /**
+   * Open an extension's standalone HTML page (`chrome-extension://<id>/<page>`)
+   * and activate it so `@ref` snapshot/click/fill operate directly on extension UI.
+   */
+  async openExtensionPage(
+    extensionId: string,
+    pagePath = "popup.html"
+  ): Promise<AgentiumPage> {
+    const url = buildExtensionPageUrl(extensionId, pagePath);
+    const created = await this.cdp.send<{ targetId: string }>("Target.createTarget", { url });
+    await this.cdp.send("Target.activateTarget", { targetId: created.targetId });
+    const attached = await this.cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+      targetId: created.targetId,
+      flatten: true
+    });
+
+    this.pageSeq += 1;
+    const label = `ext_${this.pageSeq}`;
+    const page = new AgentiumPage({
+      cdp: this.cdp,
+      sessionId: attached.sessionId,
+      targetId: created.targetId,
+      browserContextId: "default",
+      label,
+      permissionEngine: this.permissions,
+      stealth: false
+    });
+    await page.init();
+    await page.waitForLoadState();
+    this.pageMap.set(label, page);
+    return page;
+  }
+
+  /**
+   * Inject cookies directly into an active page session via CDP `Network.setCookies`.
+   */
+  async injectCookies(page: AgentiumPage, cookies: readonly SeedCookie[]): Promise<number> {
+    return injectCookiesViaCdp(this.cdp, cookies, { sessionId: page.sessionId });
+  }
+
+  /**
    * Inspect current page for genuine CAPTCHA / 2FA gates; routine permission prompts never suspend.
    */
   async inspectChallenge(page: AgentiumPage): Promise<ChallengeAssessment> {
@@ -202,10 +256,15 @@ export class AgentiumRuntime {
   readonly daemon: AgentiumDaemon;
   readonly registry: ProfileTemplateRegistry;
   readonly takeover: TakeoverCoordinator;
+  readonly extensions: ExtensionManager;
 
   private readonly defaultPermissions: PermissionMatrixConfig | undefined;
   private readonly remoteTakeoverBaseUrl: string;
+  private readonly configuredExtensions: readonly string[];
+  private readonly loadProfileExtensions: boolean;
   private isolation: ContextIsolationManager | undefined;
+  private extensionReport: ExtensionLoadReport = { loaded: [], failed: [] };
+  private extensionsInitialized = false;
   private readonly tasks = new Map<string, TaskSession>();
 
   constructor(options: AgentiumRuntimeOptions = {}) {
@@ -215,17 +274,72 @@ export class AgentiumRuntime {
         : new AgentiumDaemon(options.daemon);
     this.registry = options.registry ?? new ProfileTemplateRegistry();
     this.takeover = new TakeoverCoordinator();
+    this.extensions = new ExtensionManager();
     this.defaultPermissions = options.defaultPermissions;
     this.remoteTakeoverBaseUrl =
       options.remoteTakeoverBaseUrl ?? "http://127.0.0.1:43110";
+    this.configuredExtensions = options.extensions ?? [];
+    this.loadProfileExtensions = options.loadProfileExtensions ?? false;
   }
 
   async start(): Promise<void> {
-    await this.daemon.start();
+    const state = await this.daemon.start();
     const cdp = await this.daemon.getClient();
     if (!this.isolation) {
       this.isolation = new ContextIsolationManager(cdp, this.registry);
     }
+    if (!this.extensionsInitialized) {
+      this.extensionsInitialized = true;
+      const explicitReport = await this.extensions.loadMany(cdp, this.configuredExtensions);
+      let profileReport: ExtensionLoadReport = { loaded: [], failed: [] };
+      if (this.loadProfileExtensions) {
+        profileReport = await this.extensions.loadFromProfileDir(
+          cdp,
+          path.join(state.userDataDir, "Default")
+        );
+      }
+      this.extensionReport = {
+        loaded: [...explicitReport.loaded, ...profileReport.loaded],
+        failed: [...explicitReport.failed, ...profileReport.failed]
+      };
+    }
+  }
+
+  async loadExtension(extensionPath: string): Promise<LoadedExtension> {
+    await this.start();
+    const cdp = await this.daemon.getClient();
+    return this.extensions.loadUnpacked(cdp, extensionPath);
+  }
+
+  async uninstallExtension(extensionId: string): Promise<void> {
+    await this.start();
+    const cdp = await this.daemon.getClient();
+    await this.extensions.uninstall(cdp, extensionId);
+  }
+
+  getExtensionReport(): ExtensionLoadReport {
+    return this.extensionReport;
+  }
+
+  /**
+   * Register decrypted cookies from an imported profile directory into `ProfileTemplateRegistry`.
+   */
+  async registerImportedProfileTemplate(
+    profileDir: string,
+    templateId: string
+  ): Promise<number> {
+    const cookieFile = path.join(profileDir, "agentium-cookies.json");
+    if (!existsSync(cookieFile)) {
+      return 0;
+    }
+    const cookies = JSON.parse(await readFile(cookieFile, "utf8")) as SeedCookie[];
+    this.registry.register({
+      id: templateId,
+      version: 1,
+      createdAt: new Date().toISOString(),
+      cookies
+    });
+    return cookies.length;
   }
 
   async createTask(options: CreateTaskOptions = {}): Promise<TaskSession> {
@@ -282,6 +396,7 @@ export class AgentiumRuntime {
     }
     this.tasks.clear();
     this.isolation = undefined;
+    this.extensionsInitialized = false;
     await this.daemon.stop();
   }
 }
