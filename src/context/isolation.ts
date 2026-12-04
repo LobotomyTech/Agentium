@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import type { CdpClient } from "../daemon/types.js";
 import type { PermissionMatrixConfig } from "../permissions/policy.js";
 
@@ -30,6 +31,7 @@ export interface TaskContextLease {
   browserContextId: string;
   templateId?: string;
   templateVersion?: number;
+  downloadDir?: string;
   createdAt: string;
   status: "active" | "suspended" | "disposed";
 }
@@ -38,6 +40,8 @@ export interface AcquireContextOptions {
   taskId: string;
   templateId?: string;
   proxyServer?: string;
+  /** Isolated download directory scoped exclusively to this BrowserContext. */
+  downloadDir?: string;
 }
 
 /**
@@ -111,6 +115,16 @@ export class ContextIsolationManager {
       });
     }
 
+    if (options.downloadDir !== undefined) {
+      await mkdir(options.downloadDir, { recursive: true });
+      await this.cdp.send("Browser.setDownloadBehavior", {
+        behavior: "allow",
+        downloadPath: options.downloadDir,
+        eventsEnabled: true,
+        browserContextId: created.browserContextId
+      });
+    }
+
     const lease: TaskContextLease = {
       taskId: options.taskId,
       browserContextId: created.browserContextId,
@@ -120,6 +134,9 @@ export class ContextIsolationManager {
     if (template) {
       lease.templateId = template.id;
       lease.templateVersion = template.version;
+    }
+    if (options.downloadDir !== undefined) {
+      lease.downloadDir = options.downloadDir;
     }
 
     this.leases.set(options.taskId, lease);

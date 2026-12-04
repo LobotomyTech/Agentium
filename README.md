@@ -33,23 +33,33 @@ Agentium/
 ├── docs/
 │   └── architecture.md        # Detailed runtime architecture & protocol design
 ├── src/
-│   ├── index.ts               # Public runtime exports
+│   ├── index.ts               # Public runtime & SDK exports
+│   ├── cli.ts                 # `agentium` CLI entrypoint
+│   ├── cdp/
+│   │   └── client.ts          # Multiplexed CDP over WebSocket client (zero external deps)
 │   ├── daemon/
-│   │   └── types.ts           # Daemon launch config & CDP transport contracts
+│   │   ├── types.ts           # Chrome / Chrome for Testing launch plan & CDP types
+│   │   └── daemon.ts          # Persistent Chrome daemon & connection pool
+│   ├── runtime/
+│   │   ├── agentium.ts        # AgentiumRuntime & TaskSession orchestrator
+│   │   └── page.ts            # EGO-parity AgentiumPage (AX @ref, files, mouse/kbd, eval)
 │   ├── permissions/
 │   │   └── policy.ts          # --deny-permission-prompts baseline + CDP permission matrix
 │   ├── snapshot/
-│   │   └── ax-snapshot.ts     # Accessibility tree @ref compiler & resolver
+│   │   └── ax-snapshot.ts     # Accessibility tree @ref compiler & iframe subtree resolver
 │   ├── stealth/
-│   │   └── cdp-stealth.ts     # CDP anti-detection profile & init-script builder
+│   │   └── cdp-stealth.ts     # CDP anti-detection profile (no Runtime.enable on main world)
 │   ├── context/
-│   │   └── isolation.ts       # Base profile templates & per-task BrowserContext manager
+│   │   ├── isolation.ts       # Base templates, per-task BrowserContext & isolated downloads
+│   │   └── profile-store.ts   # Persistent profiles & non-destructive Chrome/EGO importer
 │   └── takeover/
 │       └── protocol.ts        # CAPTCHA / 2FA detection & async suspend/resume state machine
 └── tests/
-    ├── permissions.test.ts
-    ├── snapshot.test.ts
+    ├── e2e-chrome.test.ts     # Real local Chrome E2E suite & latency benchmark
     ├── isolation.test.ts
+    ├── permissions.test.ts
+    ├── profile-store.test.ts
+    ├── snapshot.test.ts
     └── takeover.test.ts
 ```
 
@@ -59,8 +69,17 @@ Agentium/
 npm install
 npm run typecheck
 npm test
+
+# Start persistent daemon & drive pages via CLI
+node dist/src/cli.js daemon start
+node dist/src/cli.js open https://example.com
+node dist/src/cli.js snapshot
+node dist/src/cli.js daemon stop
 ```
 
 ## Status
 
-MVP architectural core and typed runtime contracts implemented with unit test coverage. Live Chromium daemon process supervision and CDP WebSocket client wiring are next in the roadmap.
+**v0.1 implemented and verified end-to-end against local Google Chrome** (`npm test`: 6 suites / 10 tests passing, including real Chrome E2E coverage for `@ref` snapshots, iframe subtrees, `DOM.setFileInputFiles`, isolated downloads, zero-hang geolocation permissions, dual-task cookie isolation, and `Runtime.enable`-free stealth).
+
+### Roadmap: Remote Takeover & Live Viewport Streaming
+- Expose `Page.startScreencast` / WebSocket frame relay on `TakeoverTicket.takeoverEndpoint` so operators can view and interact with suspended `awaiting_human` BrowserContexts from web/mobile UIs (or noVNC when running headful containers).

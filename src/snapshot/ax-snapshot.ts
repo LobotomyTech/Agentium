@@ -17,6 +17,7 @@ export interface RawAxNode {
   value?: { value?: unknown };
   description?: { value?: string };
   backendDOMNodeId?: number;
+  frameId?: string;
   childIds?: string[];
   properties?: RawAxProperty[];
 }
@@ -25,6 +26,7 @@ export interface SnapshotNode {
   ref: string;
   axNodeId: string;
   backendDOMNodeId?: number;
+  frameId?: string;
   role: string;
   name: string;
   value?: string;
@@ -37,6 +39,8 @@ export interface SnapshotBuildOptions {
   includeSemanticText?: boolean;
   /** Maximum depth to render (default: 32). */
   maxDepth?: number;
+  /** Optional subtree root axNodeId to scope the snapshot. */
+  rootAxNodeId?: string;
 }
 
 export interface AccessibilitySnapshot {
@@ -67,7 +71,8 @@ const INTERACTIVE_ROLES = new Set([
   "switch",
   "slider",
   "spinbutton",
-  "treeitem"
+  "treeitem",
+  "Iframe"
 ]);
 
 const SEMANTIC_TEXT_ROLES = new Set([
@@ -154,7 +159,9 @@ export class AccessibilitySnapshotBuilder {
       }
     }
 
-    const roots = rawNodes.filter((n) => !childIdSet.has(n.nodeId));
+    const roots = options.rootAxNodeId
+      ? rawNodes.filter((n) => n.nodeId === options.rootAxNodeId)
+      : rawNodes.filter((n) => !childIdSet.has(n.nodeId));
     const refMap = new Map<string, SnapshotNode>();
     let refSeq = 0;
 
@@ -200,6 +207,9 @@ export class AccessibilitySnapshotBuilder {
       };
       if (node.backendDOMNodeId !== undefined) {
         snapshotNode.backendDOMNodeId = node.backendDOMNodeId;
+      }
+      if (node.frameId !== undefined) {
+        snapshotNode.frameId = node.frameId;
       }
       if (value !== undefined) {
         snapshotNode.value = value;
